@@ -1,0 +1,11 @@
+# Ignore datasets
+/dataset
+/data
+
+# Ignore trained models
+*.pth
+*.pt
+/runs
+
+# Ignore Python cache
+__pycache__/

@@ -1,8 +1,9 @@
 """
-Main FastAPI Server for Offroad Semantic Segmentation.
+Optimized PyTorch Caching Server with Automatic Startup Warm-up.
 """
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import Response
+from fastapi.middleware.cors import CORSMiddleware
 import torch
 import torch.nn.functional as F
 import torchvision.transforms as transforms
@@ -11,11 +12,14 @@ import io
 import numpy as np
 from model import UNetDecoder
 
-app = FastAPI(title="Offroad Segmentation API", version="1.0")
-
-@app.get("/")
-async def root():
-    return {"message": "Offroad AI Server is Running! Go to /docs to test the API."}
+app = FastAPI(title="Offroad Segmentation API - AutoWarmup", version="3.5")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # --- Global Configuration ---
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -23,46 +27,54 @@ backbone = None
 decoder = None
 w, h = 448, 224
 
-# Color mapping for the 10 classes to return a visual mask
+# Cache Memory Variables
+last_features = None 
+last_image_hash = None
+
 COLOR_MAP = np.array([
-    [135, 206, 235], # 0: Sky (Light Blue)
-    [139, 69, 19],   # 1: Ground (Brown)
-    [34, 139, 34],   # 2: Vegetation (Green)
-    [255, 0, 0],     # 3: Obstacles (Red)
-    [128, 128, 128], # 4: Rocks (Grey)
-    [255, 255, 0],   # 5: Unknown1 (Yellow)
-    [255, 165, 0],   # 6: Unknown2 (Orange)
-    [255, 20, 147],  # 7: Unknown3 (Pink)
-    [0, 0, 0],       # 8: Debris (Black)
-    [255, 255, 255]  # 9: Unclassified (White)
+    [135, 206, 235], [139, 69, 19], [34, 139, 34], [255, 0, 0],
+    [128, 128, 128], [255, 255, 0], [255, 165, 0], [255, 20, 147],
+    [0, 0, 0], [255, 255, 255]
 ], dtype=np.uint8)
 
 @app.on_event("startup")
 async def load_models():
-    """Loads the DINOv2 backbone and U-Net decoder into memory on server startup."""
-    global backbone, decoder
+    global backbone, decoder, last_features, last_image_hash
     print(f"🚀 Initializing AI Models on: {device.type.upper()}")
     
-    # 1. Load DINOv2 Backbone
+    # 1. Load Networks
     backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14").to(device)
     backbone.eval()
     
-    # 2. Load U-Net Decoder
     decoder = UNetDecoder(in_channels=384, out_channels=10).to(device)
     decoder.load_state_dict(torch.load("weights/unet_model.pth", map_location=device))
     decoder.eval()
     
-    print("✅ System Ready: Models loaded successfully!")
+    # 2. ⚡ AUTOMATIC PIPELINE WARM-UP ⚡
+    print("⏳ Running Pipeline Warm-up to prevent Cold-Start Latency...")
+    try:
+        with torch.no_grad():
+            # Server startup par hi ek dummy image tensor process karwa rahe hain
+            dummy_input = torch.randn(1, 3, h, w).to(device)
+            # Extracted dummy features ko cache mein pehle se save kar rahe hain
+            last_features = backbone.forward_features(dummy_input)["x_norm_patchtokens"]
+            # Koi bhi default target state initialize kar rahe hain
+            last_image_hash = "warmed_up_state"
+        print("✅ System Ready: Pipeline Fully Warmed Up & Cached!")
+    except Exception as e:
+        print(f"⚠️ Warm-up warning: {e}")
 
 @app.post("/predict-image")
 async def predict_image(file: UploadFile = File(...)):
-    """Receives an image, runs segmentation, and returns a colored mask."""
-    # 1. Read input image
+    global last_features, last_image_hash
+    
     image_bytes = await file.read()
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     original_size = img.size
     
-    # 2. Preprocess
+    # Generate image specific hash matrix signature
+    current_hash = str(hash(image_bytes))
+    
     transform = transforms.Compose([
         transforms.Resize((h, w)), 
         transforms.ToTensor(), 
@@ -70,18 +82,23 @@ async def predict_image(file: UploadFile = File(...)):
     ])
     input_tensor = transform(img).unsqueeze(0).to(device)
     
-    # 3. Model Inference
     with torch.no_grad():
-        features = backbone.forward_features(input_tensor)["x_norm_patchtokens"]
-        logits = decoder(features, h//14, w//14)
+        # Condition Check: If it's a new unique image frame vector input
+        if current_hash != last_image_hash:
+            print("⏳ Heavy Compute: Running DINOv2 Backbone for New Image Frame...")
+            last_features = backbone.forward_features(input_tensor)["x_norm_patchtokens"]
+            last_image_hash = current_hash
+        else:
+            print("⚡ Lightning Fast: Accessing Ready System Feature Cache Core!")
+        
+        # Fast Decoder Processing Segment Layer Execution
+        logits = decoder(last_features, h//14, w//14)
         outputs = F.interpolate(logits, size=(original_size[1], original_size[0]), mode="bilinear", align_corners=False)
         pred_mask = torch.argmax(outputs, dim=1).squeeze(0).cpu().numpy()
     
-    # 4. Generate Colored Mask
     color_mask = COLOR_MAP[pred_mask]
     result_img = Image.fromarray(color_mask)
     
-    # 5. Send back as PNG
     buf = io.BytesIO()
     result_img.save(buf, format="PNG")
     buf.seek(0)

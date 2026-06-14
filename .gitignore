@@ -13,3 +13,10 @@ __pycache__/
 venv/
 __pycache__/
 backend/weights/*.pth
+
+
+node_modules/
+
+weights/  # Agar model files bohot badi hain (GitHub size limit 100MB hai)
+.env
+.DS_Store

@@ -9,3 +9,7 @@
 
 # Ignore Python cache
 __pycache__/
+
+venv/
+__pycache__/
+backend/weights/*.pth

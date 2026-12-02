@@ -198,5 +198,5 @@ Because [backend/weights/offroad_pipeline_int8.onnx](backend/weights/offroad_pip
 *(Note: Hugging Face Static Spaces are free for everyone, whereas Hugging Face Docker/Gradio `cpu-basic` Spaces currently require an HF PRO subscription — so Render Free Docker is the zero-cost backend host.)*
 
 ### Step B: Deploy Frontend (Free on Vercel or Hugging Face Static Space)
-- **Live Hugging Face Static Space:** Deployed at `https://huggingface.co/spaces/NamanTiwari2603/terrainvision` (`sdk: static`). Click **Endpoint** in the top navbar (or append `?api=https://<your-render-service>.onrender.com`) to connect it to your live backend immediately.
+- **Live Hugging Face Static Space:** Deployed at [huggingface.co/spaces/NamanTiwari2603/terrainvision](https://huggingface.co/spaces/NamanTiwari2603/terrainvision) ([direct app](https://namantiwari2603-terrainvision.static.hf.space)). Click **Endpoint** in the top navbar (or append `?api=https://<your-render-service>.onrender.com`) to connect it to your live backend immediately.
 - **Or Deploy on Vercel (`*.vercel.app`):** Import `namantiwari26/Offroad_Segmentation_Research` in **Vercel** (`Root Directory: frontend`, `Framework Preset: Vite`), set `VITE_API_URL=https://<your-render-service>.onrender.com`, and deploy ([frontend/vercel.json](frontend/vercel.json) handles SPA routing).

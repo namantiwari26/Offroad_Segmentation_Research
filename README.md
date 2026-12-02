@@ -184,19 +184,22 @@ python research_paper_hub\generate_figures.py
 
 ---
 
-## Free Cloud Deployment Guide (Frontend + Backend Connected)
+## Live Deployment & Free Cloud Guide (Frontend + Backend Connected)
 
-Because [backend/weights/offroad_pipeline_int8.onnx](backend/weights/offroad_pipeline_int8.onnx) (**25.97 MB**) is tracked in Git and [Dockerfile](Dockerfile) runs **PyTorch-free** on `${PORT:-8000}` using only ~`205 MB` RSS, you can deploy the entire stack for **$0/month**:
+- **Live Frontend UI (Hugging Face Static Space):** [https://namantiwari2603-terrainvision.static.hf.space](https://namantiwari2603-terrainvision.static.hf.space) ([Space page](https://huggingface.co/spaces/NamanTiwari2603/terrainvision))
+- **Live Inference Backend (Render Free Docker Web Service):** [https://terrainvision-api.onrender.com](https://terrainvision-api.onrender.com) ([`/health`](https://terrainvision-api.onrender.com/health) · [`/runtime-info`](https://terrainvision-api.onrender.com/runtime-info) · [`/docs`](https://terrainvision-api.onrender.com/docs))
+
+Because [backend/weights/offroad_pipeline_int8.onnx](backend/weights/offroad_pipeline_int8.onnx) (**25.97 MB**) is tracked in Git and [Dockerfile](Dockerfile) runs **PyTorch-free** on `${PORT:-8000}` using **`140.27 MB` RSS** on Render (`27%` of Render's `512 MB` free tier), the entire stack runs for **$0/month**:
 
 ### Step A: Deploy Backend (Free Docker Web Service via `render.yaml`)
 1. Go to [Render](https://render.com) -> **New +** -> **Blueprint** (or **Web Service** -> Docker) and connect `namantiwari26/Offroad_Segmentation_Research` (`master` branch).
 2. Render automatically detects [render.yaml](render.yaml) (`plan: free`, `512 MB RAM`, `healthCheckPath: /health`, `RUNTIME_BACKEND: onnx_int8`) and builds [Dockerfile](Dockerfile).
-3. Once live (`https://<your-render-service>.onrender.com`), verify `/health` returns:
+3. Verify `/health` returns:
    ```json
    {"status":"ok","runtime_backend":"onnx_int8","provider":"CPUExecutionProvider"}
    ```
 *(Note: Hugging Face Static Spaces are free for everyone, whereas Hugging Face Docker/Gradio `cpu-basic` Spaces currently require an HF PRO subscription — so Render Free Docker is the zero-cost backend host.)*
 
-### Step B: Deploy Frontend (Free on Vercel or Hugging Face Static Space)
-- **Live Hugging Face Static Space:** Deployed at [huggingface.co/spaces/NamanTiwari2603/terrainvision](https://huggingface.co/spaces/NamanTiwari2603/terrainvision) ([direct app](https://namantiwari2603-terrainvision.static.hf.space)). Click **Endpoint** in the top navbar (or append `?api=https://<your-render-service>.onrender.com`) to connect it to your live backend immediately.
-- **Or Deploy on Vercel (`*.vercel.app`):** Import `namantiwari26/Offroad_Segmentation_Research` in **Vercel** (`Root Directory: frontend`, `Framework Preset: Vite`), set `VITE_API_URL=https://<your-render-service>.onrender.com`, and deploy ([frontend/vercel.json](frontend/vercel.json) handles SPA routing).
+### Step B: Deploy Frontend (Free on Hugging Face Static Space or Vercel)
+- **Hugging Face Static Space:** Built with `VITE_API_URL=https://terrainvision-api.onrender.com` and hosted at [https://namantiwari2603-terrainvision.static.hf.space](https://namantiwari2603-terrainvision.static.hf.space).
+- **Or Deploy on Vercel (`*.vercel.app`):** Import `namantiwari26/Offroad_Segmentation_Research` in **Vercel** (`Root Directory: frontend`, `Framework Preset: Vite`), set `VITE_API_URL=https://terrainvision-api.onrender.com`, and deploy ([frontend/vercel.json](frontend/vercel.json) handles SPA routing).

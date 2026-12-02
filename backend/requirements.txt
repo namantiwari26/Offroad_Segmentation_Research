@@ -2,5 +2,13 @@ fastapi
 uvicorn
 torch
 torchvision
+onnx
+onnxruntime
+opencv-python
 Pillow
+numpy
+pandas
+tqdm
+psutil
+py-cpuinfo
 python-multipart

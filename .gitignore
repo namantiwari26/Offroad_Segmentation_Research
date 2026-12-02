@@ -1,22 +1,57 @@
-# Ignore datasets
-/dataset
-/data
+# --- Datasets & Media Outputs ---
+/dataset/
+/data/
+*.mp4
+*.avi
+uploads/
+outputs/
 
-# Ignore trained models
+# --- Model Weights (GitHub 100 MB limit) ---
 *.pth
 *.pt
-/runs
+*.onnx
+*.onnx.data
+/runs/
+weights/
+backend/weights/
 
-# Ignore Python cache
+# Note: If you want to deploy the 25.97 MB INT8 model directly from GitHub,
+# uncomment the line below so only the INT8 file is tracked:
+# !backend/weights/offroad_pipeline_int8.onnx
+
+# --- Python ---
 __pycache__/
-
+*.py[cod]
+*$py.class
 venv/
-__pycache__/
-backend/weights/*.pth
+.venv/
+.pytest_cache/
 
-
+# --- Node / React / Vite ---
 node_modules/
+dist/
+frontend/dist/
+.vite/
+npm-debug.log*
 
-weights/  # Agar model files bohot badi hain (GitHub size limit 100MB hai)
+# --- LaTeX Build Artifacts (keep .tex, .pdf, figures/) ---
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.bbl
+*.blg
+
+# --- Environment, IDE & OS ---
 .env
+.env.local
+.env.*.local
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/

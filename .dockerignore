@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+backend/venv
+node_modules
+frontend
+dataset
+train_stats
+research_paper_hub
+backend/outputs
+backend/test_preds
+__pycache__
+*.pyc
+.DS_Store

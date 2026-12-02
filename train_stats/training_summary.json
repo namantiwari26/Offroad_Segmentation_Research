@@ -1,0 +1,39 @@
+{
+  "config": {
+    "dataset_root": "C:\\Users\\jai shri ram\\OneDrive\\Desktop\\Offroad_Segmentation_Research\\dataset\\Offroad_Segmentation_Training_Dataset",
+    "epochs": 2,
+    "batch_size": 4,
+    "lr": 0.0005,
+    "width": 448,
+    "height": 224,
+    "seed": 42,
+    "max_train": 160,
+    "max_val": 50,
+    "stats_dir": "C:\\Users\\jai shri ram\\OneDrive\\Desktop\\Offroad_Segmentation_Research\\train_stats",
+    "save_weights": "C:\\Users\\jai shri ram\\OneDrive\\Desktop\\Offroad_Segmentation_Research\\train_stats\\unet_decoder_repro.pth",
+    "init_weights": null
+  },
+  "device": "cpu",
+  "n_train": 160,
+  "n_val": 50,
+  "best_val_global_miou_pct": 43.13,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.0308,
+      "val_loss": 0.5294,
+      "val_global_miou_pct": 39.68,
+      "val_pixel_acc_pct": 80.2,
+      "epoch_sec": 252.3
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.5892,
+      "val_loss": 0.4332,
+      "val_global_miou_pct": 43.13,
+      "val_pixel_acc_pct": 83.59,
+      "epoch_sec": 269.9
+    }
+  ],
+  "saved_weights": "train_stats/unet_decoder_repro.pth"
+}

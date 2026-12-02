@@ -1,120 +1,257 @@
 """
-Segmentation Training Script: U-Net Decoder Architecture
+Segmentation Training Script: DINOv2 ViT-S/14 (Frozen) + U-Net Decoder
+Aligned with backend/evaluate.py semantic mapping, NEAREST mask resizing,
+local dataset paths, deterministic seeding, and automatic logging to
+train_stats/ and research_paper_hub/.
 """
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import random
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader
 import torchvision.transforms as transforms
 from PIL import Image
-import os
-import numpy as np
+from torch.utils.data import DataLoader, Dataset
+from torchvision.transforms import InterpolationMode
 from tqdm import tqdm
 
-# ============================================================================
-# Mask Conversion & Utils
-# ============================================================================
-value_map = {0: 0, 100: 1, 200: 2, 300: 3, 500: 4, 550: 5, 700: 6, 800: 7, 7100: 8, 10000: 9}
-n_classes = len(value_map)
+REPO_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+sys.path.insert(0, str(REPO_ROOT))
 
-def convert_mask(mask):
+from model import UNetDecoder  # noqa: E402
+
+VALID_CLASSES = [0, 1, 2, 3, 5, 6]
+N_CLASSES = 10
+
+
+def convert_mask(mask: Image.Image) -> Image.Image:
+    """Map raw uint16 dataset mask IDs to semantic class IDs matching backend/evaluate.py."""
     arr = np.array(mask)
-    new_arr = np.zeros_like(arr, dtype=np.uint8)
-    for raw_value, new_value in value_map.items():
-        new_arr[arr == raw_value] = new_value
-    return Image.fromarray(new_arr)
+    gt = np.zeros_like(arr, dtype=np.uint8)
+    gt[np.isin(arr, [100, 200, 300, 500, 600])] = 2  # Vegetation
+    gt[arr == 7100] = 1                               # Ground / Dirt
+    gt[arr == 10000] = 0                              # Sky
+    gt[arr == 800] = 5                                # Rocks / Gravel
+    gt[arr == 700] = 3                                # Severe Obstacles
+    gt[arr == 550] = 6                                # Debris / Loose Sand
+    return Image.fromarray(gt, mode="L")
 
-# ============================================================================
-# U-Net Decoder Architecture
-# ============================================================================
-class UNetDecoder(nn.Module):
-    def __init__(self, in_channels, out_channels):
-        super().__init__()
-        # Encoder output (from DINOv2) to high-res mask
-        self.up1 = nn.ConvTranspose2d(in_channels, 256, kernel_size=2, stride=2)
-        self.conv1 = nn.Sequential(nn.Conv2d(256, 128, 3, padding=1), nn.ReLU(), nn.Conv2d(128, 128, 3, padding=1), nn.ReLU())
-        self.up2 = nn.ConvTranspose2d(128, 64, kernel_size=2, stride=2)
-        self.conv2 = nn.Sequential(nn.Conv2d(64, 64, 3, padding=1), nn.ReLU(), nn.Conv2d(64, 64, 3, padding=1), nn.ReLU())
-        self.final = nn.Conv2d(64, out_channels, kernel_size=1)
 
-    def forward(self, x, H, W):
-        # B, N, C -> B, C, H, W
-        x = x.reshape(x.shape[0], H, W, x.shape[2]).permute(0, 3, 1, 2)
-        x = self.up1(x)
-        x = self.conv1(x)
-        x = self.up2(x)
-        x = self.conv2(x)
-        return self.final(x)
-
-# 
-
-# ============================================================================
-# Dataset Class (Same)
-# ============================================================================
 class MaskDataset(Dataset):
-    def __init__(self, data_dir, transform=None, mask_transform=None):
-        self.image_dir = os.path.join(data_dir, 'Color_Images')
-        self.masks_dir = os.path.join(data_dir, 'Segmentation')
-        self.transform = transform
-        self.mask_transform = mask_transform
-        self.data_ids = os.listdir(self.image_dir)
+    def __init__(self, data_dir: Path, img_h: int, img_w: int, max_samples: int | None = None):
+        self.image_dir = data_dir / "Color_Images"
+        self.masks_dir = data_dir / "Segmentation"
+        self.data_ids = sorted(f for f in os.listdir(self.image_dir) if f.endswith(".png"))
+        if max_samples is not None and max_samples > 0:
+            self.data_ids = self.data_ids[:max_samples]
 
-    def __len__(self): return len(self.data_ids)
-    def __getitem__(self, idx):
+        self.img_transform = transforms.Compose(
+            [
+                transforms.Resize((img_h, img_w), interpolation=InterpolationMode.BILINEAR),
+                transforms.ToTensor(),
+                transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ]
+        )
+        self.mask_resize = transforms.Resize((img_h, img_w), interpolation=InterpolationMode.NEAREST)
+
+    def __len__(self) -> int:
+        return len(self.data_ids)
+
+    def __getitem__(self, idx: int):
         data_id = self.data_ids[idx]
-        img = Image.open(os.path.join(self.image_dir, data_id)).convert("RGB")
-        mask = convert_mask(Image.open(os.path.join(self.masks_dir, data_id)))
-        if self.transform:
-            img = self.transform(img)
-            mask = self.mask_transform(mask) * 255
-        return img, mask
+        img = Image.open(self.image_dir / data_id).convert("RGB")
+        mask = convert_mask(Image.open(self.masks_dir / data_id))
+        img_t = self.img_transform(img)
+        mask_resized = self.mask_resize(mask)
+        mask_t = torch.from_numpy(np.array(mask_resized, dtype=np.int64))
+        return img_t, mask_t
 
-# ============================================================================
-# Main Training Function
-# ============================================================================
-def main():
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    batch_size, lr, n_epochs = 2, 1e-4, 10
-    w, h = 448, 224 # Optimized for DINOv2 VITS14 stride
-    
-    transform = transforms.Compose([transforms.Resize((h, w)), transforms.ToTensor(), transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
-    mask_transform = transforms.Compose([transforms.Resize((h, w)), transforms.ToTensor()])
 
-    data_dir = '/content/drive/MyDrive/Colab_Datasets/Offroad_Segmentation_Training_Dataset/train'
-    val_dir = '/content/drive/MyDrive/Colab_Datasets/Offroad_Segmentation_Training_Dataset/val'
+def _set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
 
-    train_loader = DataLoader(MaskDataset(data_dir, transform, mask_transform), batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(MaskDataset(val_dir, transform, mask_transform), batch_size=batch_size)
 
-    print("Loading DINOv2 backbone...")
-    backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14").to(device)
-    
-    # Init Decoder
-    classifier = UNetDecoder(in_channels=384, out_channels=n_classes).to(device) # VITS14 embed dim is 384
-    
-    optimizer = optim.Adam(classifier.parameters(), lr=lr)
+def _load_backbone(device: torch.device) -> nn.Module:
+    local_hub = Path.home() / ".cache" / "torch" / "hub" / "facebookresearch_dinov2_main"
+    if local_hub.exists():
+        backbone = torch.hub.load(str(local_hub), "dinov2_vits14", source="local").to(device)
+    else:
+        backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14").to(device)
+    backbone.eval()
+    for p in backbone.parameters():
+        p.requires_grad = False
+    return backbone
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train DINOv2 + UNetDecoder with aligned labels.")
+    parser.add_argument(
+        "--dataset-root",
+        default=str(REPO_ROOT / "dataset" / "Offroad_Segmentation_Training_Dataset"),
+    )
+    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--width", type=int, default=448)
+    parser.add_argument("--height", type=int, default=224)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-train", type=int, default=None)
+    parser.add_argument("--max-val", type=int, default=None)
+    parser.add_argument("--stats-dir", default=str(REPO_ROOT / "train_stats"))
+    parser.add_argument(
+        "--save-weights",
+        default=str(REPO_ROOT / "train_stats" / "unet_decoder_repro.pth"),
+    )
+    parser.add_argument("--init-weights", default=None, help="Optional checkpoint for fine-tuning.")
+    args = parser.parse_args()
+
+    _set_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ds_root = Path(args.dataset_root)
+    stats_dir = Path(args.stats_dir)
+    stats_dir.mkdir(parents=True, exist_ok=True)
+    save_weights_path = Path(args.save_weights)
+    save_weights_path.parent.mkdir(parents=True, exist_ok=True)
+
+    train_ds = MaskDataset(ds_root / "train", args.height, args.width, args.max_train)
+    val_ds = MaskDataset(ds_root / "val", args.height, args.width, args.max_val)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
+
+    print(f"🚀 Device: {device} | Train: {len(train_ds)} | Val: {len(val_ds)} | Res: {args.width}x{args.height}")
+    backbone = _load_backbone(device)
+    classifier = UNetDecoder(in_channels=384, out_channels=N_CLASSES).to(device)
+    if args.init_weights and Path(args.init_weights).exists():
+        classifier.load_state_dict(torch.load(args.init_weights, map_location=device))
+        print(f"📥 Loaded init weights from: {args.init_weights}")
+
+    optimizer = optim.Adam(classifier.parameters(), lr=args.lr)
     loss_fct = nn.CrossEntropyLoss()
 
-    print("\nStarting U-Net Training...")
-    for epoch in range(n_epochs):
+    history = []
+    best_miou = -1.0
+    patch_h, patch_w = args.height // 14, args.width // 14
+
+    for epoch in range(1, args.epochs + 1):
+        t0 = time.perf_counter()
         classifier.train()
-        for imgs, labels in tqdm(train_loader, desc=f"Epoch {epoch+1}"):
+        train_losses = []
+        for imgs, labels in tqdm(train_loader, desc=f"Epoch {epoch}/{args.epochs} [Train]"):
             imgs, labels = imgs.to(device), labels.to(device)
             with torch.no_grad():
                 features = backbone.forward_features(imgs)["x_norm_patchtokens"]
-            
-            logits = classifier(features, h//14, w//14)
-            outputs = F.interpolate(logits, size=(h, w), mode="bilinear", align_corners=False)
-            
-            loss = loss_fct(outputs, labels.squeeze(1).long())
+            logits = classifier(features, patch_h, patch_w)
+            outputs = F.interpolate(logits, size=(args.height, args.width), mode="bilinear", align_corners=False)
+            loss = loss_fct(outputs, labels)
+            optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            optimizer.zero_grad()
+            train_losses.append(float(loss.item()))
 
-    # Save
-    torch.save(classifier.state_dict(), '/content/drive/MyDrive/Colab_Datasets/unet_model.pth')
-    print("\nTraining Complete! Model saved.")
+        classifier.eval()
+        val_losses = []
+        inter = {c: 0 for c in VALID_CLASSES}
+        union = {c: 0 for c in VALID_CLASSES}
+        correct_px = 0
+        total_px = 0
+        with torch.no_grad():
+            for imgs, labels in tqdm(val_loader, desc=f"Epoch {epoch}/{args.epochs} [Val]"):
+                imgs, labels = imgs.to(device), labels.to(device)
+                features = backbone.forward_features(imgs)["x_norm_patchtokens"]
+                logits = classifier(features, patch_h, patch_w)
+                outputs = F.interpolate(
+                    logits, size=(args.height, args.width), mode="bilinear", align_corners=False
+                )
+                vloss = loss_fct(outputs, labels)
+                val_losses.append(float(vloss.item()))
+                preds = torch.argmax(outputs, dim=1).cpu().numpy()
+                gts = labels.cpu().numpy()
+                for c in VALID_CLASSES:
+                    inter[c] += int(np.logical_and(preds == c, gts == c).sum())
+                    union[c] += int(np.logical_or(preds == c, gts == c).sum())
+                valid_mask = np.isin(gts, VALID_CLASSES)
+                correct_px += int(np.logical_and(preds == gts, valid_mask).sum())
+                total_px += int(valid_mask.sum())
+
+        val_miou = float(
+            np.mean([inter[c] / union[c] * 100.0 for c in VALID_CLASSES if union[c] > 0])
+        )
+        val_px_acc = 100.0 * correct_px / max(1, total_px)
+        epoch_sec = time.perf_counter() - t0
+        row = {
+            "epoch": epoch,
+            "train_loss": round(float(np.mean(train_losses)), 4),
+            "val_loss": round(float(np.mean(val_losses)), 4),
+            "val_global_miou_pct": round(val_miou, 2),
+            "val_pixel_acc_pct": round(val_px_acc, 2),
+            "epoch_sec": round(epoch_sec, 1),
+        }
+        history.append(row)
+        print(f"📈 Epoch {epoch}: {row}")
+
+        if val_miou > best_miou:
+            best_miou = val_miou
+            torch.save(classifier.state_dict(), save_weights_path)
+
+    csv_path = stats_dir / "training_history.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(history[0].keys()))
+        writer.writeheader()
+        writer.writerows(history)
+
+    summary_payload = {
+        "config": vars(args),
+        "device": str(device),
+        "n_train": len(train_ds),
+        "n_val": len(val_ds),
+        "best_val_global_miou_pct": round(best_miou, 2),
+        "history": history,
+        "saved_weights": save_weights_path.relative_to(REPO_ROOT).as_posix(),
+    }
+    json_path = stats_dir / "training_summary.json"
+    json_path.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+
+    try:
+        from research_paper_hub.tracker import record_event
+
+        record_event(
+            event_type="training_run",
+            source_script="train_segmentation.py",
+            config={
+                "epochs": args.epochs,
+                "batch_size": args.batch_size,
+                "lr": args.lr,
+                "resolution": f"{args.width}x{args.height}",
+                "seed": args.seed,
+                "n_train": len(train_ds),
+                "n_val": len(val_ds),
+                "init_weights": args.init_weights,
+            },
+            metrics={
+                "best_val_global_miou_pct": round(best_miou, 2),
+                "final_epoch": history[-1],
+                "saved_weights": save_weights_path.relative_to(REPO_ROOT).as_posix(),
+            },
+            notes="Aligned label-map training/validation run with NEAREST mask resize and train_stats logging.",
+        )
+    except Exception as track_err:
+        print(f"⚠️ Tracker hook skipped: {track_err}")
+
 
 if __name__ == "__main__":
     main()

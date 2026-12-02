@@ -1,0 +1,49 @@
+services:
+  edge-onnx-int8:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUNTIME_VARIANT: edge
+    image: terrainvision-edge:onnx
+    container_name: terrainvision-onnx-int8
+    environment:
+      - RUNTIME_BACKEND=onnx_int8
+    ports:
+      - "8000:8000"
+    cpus: "2.0"
+    mem_limit: 2g
+
+  edge-onnx-fp32:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUNTIME_VARIANT: edge
+    image: terrainvision-edge:onnx
+    container_name: terrainvision-onnx-fp32
+    environment:
+      - RUNTIME_BACKEND=onnx_fp32
+    ports:
+      - "8001:8000"
+    cpus: "2.0"
+    mem_limit: 2g
+    profiles: ["fp32"]
+
+  edge-pytorch-fp32:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUNTIME_VARIANT: full
+    image: terrainvision-edge:full
+    container_name: terrainvision-pytorch-fp32
+    environment:
+      - RUNTIME_BACKEND=pytorch
+      - INFER_WIDTH=448
+      - INFER_HEIGHT=224
+    ports:
+      - "8002:8000"
+    cpus: "2.0"
+    mem_limit: 3g
+    profiles: ["full"]

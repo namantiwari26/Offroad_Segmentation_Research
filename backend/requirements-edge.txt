@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+onnxruntime
+opencv-python-headless
+Pillow
+numpy
+python-multipart
+psutil
+py-cpuinfo

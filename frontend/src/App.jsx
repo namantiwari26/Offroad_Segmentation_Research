@@ -1,227 +1,308 @@
-import React, { useState } from 'react';
-import { UploadCloud, Zap, Sliders, Activity, Image as ImageIcon, Box, CheckCircle2 } from 'lucide-react';
+import { useState, useRef } from "react";
+import { Upload, Play, Cpu, Sliders, CheckCircle, RefreshCw } from "lucide-react";
+import "./App.css";
 
 function App() {
-  const [image, setImage] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [maskUrl, setMaskUrl] = useState('');
-  const [dragActive, setDragActive] = useState(false);
-  const [opacity, setOpacity] = useState(60);
-  const [stats, setStats] = useState(null);
+  const [activeTab, setActiveTab] = useState("image"); // 'image' or 'video'
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [maskOpacity, setMaskOpacity] = useState(100); // Overlay Opacity Slider
+  
+  // ⚡ SEPARATE STATES FOR IMAGE AND VIDEO
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [imageOutput, setImageOutput] = useState(null);
+  const [imageLatency, setImageLatency] = useState("---");
+  const [imageFps, setImageFps] = useState("---");
+
+  const [videoFile, setVideoFile] = useState(null);
+  const [videoPreview, setVideoPreview] = useState(null);
+  const [videoOutput, setVideoOutput] = useState(null);
+  const [videoLatency, setVideoLatency] = useState("---");
+  const [videoFps, setVideoFps] = useState("---");
+
+  const fileInputRef = useRef(null);
 
   const handleFileChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setImage(file);
-      setPreviewUrl(URL.createObjectURL(file));
-      setMaskUrl('');
-      setStats(null);
+    const file = e.target.files[0];
+    if (!file) return;
+
+    if (activeTab === "image") {
+      setImageFile(file);
+      setImagePreview(URL.createObjectURL(file));
+      setImageOutput(null);
+    } else {
+      setVideoFile(file);
+      setVideoPreview(URL.createObjectURL(file));
+      setVideoOutput(null);
     }
   };
 
-  const handleDrag = (e) => {
-    e.preventDefault(); e.stopPropagation();
-    if (e.type === "dragenter" || e.type === "dragover") setDragActive(true);
-    else if (e.type === "dragleave") setDragActive(false);
-  };
+  const runPipeline = async () => {
+    const currentFile = activeTab === "image" ? imageFile : videoFile;
+    if (!currentFile) return;
 
-  const handleDrop = (e) => {
-    e.preventDefault(); e.stopPropagation(); setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      setImage(file);
-      setPreviewUrl(URL.createObjectURL(file));
-      setMaskUrl('');
-      setStats(null);
-    }
-  };
-
-  const triggerInference = async () => {
-    if (!image) return;
-    setLoading(true);
+    setIsProcessing(true);
     const startTime = performance.now();
-    
     const formData = new FormData();
-    formData.append('file', image);
+    formData.append("file", currentFile);
+
+    const endpoint = activeTab === "image" ? "/predict-image" : "/predict-video";
 
     try {
-      const response = await fetch('http://localhost:8000/predict-image', {
-        method: 'POST',
+      const response = await fetch(`http://localhost:8000${endpoint}`, {
+        method: "POST",
         body: formData,
       });
-      if (!response.ok) throw new Error("Inference Failed");
 
-      const blob = await response.blob();
-      setMaskUrl(URL.createObjectURL(blob));
-      
+      if (!response.ok) throw new Error("Pipeline Execution Failed");
+
       const endTime = performance.now();
-      const duration = (endTime - startTime).toFixed(0);
-      setStats({
-        latency: `${duration}ms`,
-        fps: (1000 / duration).toFixed(1),
-      });
+      const totalTimeMs = (endTime - startTime).toFixed(0);
+
+      if (activeTab === "image") {
+        // Image dynamic parsing stays blob native for seamless UI overlap layers
+        const blob = await response.blob();
+        const resultUrl = URL.createObjectURL(blob);
+        setImageOutput(resultUrl);
+        setImageLatency(`${totalTimeMs}ms`);
+        setImageFps((1000 / totalTimeMs).toFixed(1));
+      } else {
+        // ⚡ NEW: Video loads direct JSON response representing static directory structure filename
+        const data = await response.json();
+        setVideoOutput(data.filename); // Saves the filename string (e.g. 'segmented_abc123.mp4')
+        setVideoLatency(`${totalTimeMs}ms`);
+        setVideoFps("30.0 (Rendered)");
+      }
     } catch (error) {
       console.error(error);
-      alert("Inference failed. Check if FastAPI is running!");
+      alert("Error processing pipeline framework node.");
     } finally {
-      setLoading(false);
+      setIsProcessing(false);
     }
   };
-
+  
   return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans p-6 md:p-12 relative overflow-hidden">
-      {/* Animated Dot Background */}
-      <div className="absolute inset-0 bg-dot-pattern pointer-events-none" />
-      
-      {/* Subtle Top Gradient Glow */}
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[300px] bg-indigo-500/10 blur-[120px] pointer-events-none rounded-full" />
+    <div className="min-h-screen bg-[#09090b] text-[#fafafa] font-sans antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+      <div className="absolute inset-0 bg-[linear-gradient(to_right,#1f1f23_1px,transparent_1px),linear-gradient(to_bottom,#1f1f23_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] opacity-25 pointer-events-none" />
 
-      <div className="max-w-6xl mx-auto relative z-10">
-        
-        {/* Sleek Header */}
-        <header className="flex justify-between items-center mb-10">
+      {/* Navbar */}
+      <header className="border-b border-[#27272a] bg-[#09090b]/80 backdrop-blur-md sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-              <Box className="w-5 h-5 text-white" />
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
+              <Cpu className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">TerrainVision</h1>
-              <p className="text-sm text-zinc-500 font-medium">U-Net Semantic Pipeline</p>
+              <h1 className="text-lg font-bold tracking-tight bg-gradient-to-r from-white via-zinc-200 to-zinc-400 bg-clip-text text-transparent">TerrainVision</h1>
+              <p className="text-[11px] text-zinc-500 font-medium">U-Net Semantic Pipeline v4.0 (Static Engine)</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 bg-zinc-900/50 border border-zinc-800 px-3 py-1.5 rounded-full backdrop-blur-md">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            <span className="text-xs font-medium text-zinc-300">API Connected</span>
+          <div className="flex items-center gap-2 px-3 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            API Connected
           </div>
-        </header>
-
-        {/* Bento Grid Layout */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          
-          {/* LEFT SIDE: Controls & Metrics (Spans 4 cols) */}
-          <div className="lg:col-span-4 flex flex-col gap-6">
-            
-            {/* Input Card */}
-            <div className="bento-card p-6 flex flex-col h-full">
-              <h2 className="text-sm font-semibold text-zinc-100 mb-4 flex items-center gap-2">
-                <ImageIcon className="w-4 h-4 text-zinc-400" /> Source Data
-              </h2>
-              
-              <div 
-                onDragEnter={handleDrag} onDragOver={handleDrag} onDragLeave={handleDrag} onDrop={handleDrop}
-                onClick={() => document.getElementById('file-input').click()}
-                className={`flex-grow border border-dashed rounded-xl p-6 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center ${
-                  dragActive ? 'border-indigo-500 bg-indigo-500/5' : 'border-zinc-700 hover:border-zinc-500 hover:bg-zinc-800/30'
-                }`}
-              >
-                <input type="file" id="file-input" accept="image/*" className="hidden" onChange={handleFileChange} />
-                <UploadCloud className="w-8 h-8 text-zinc-500 mb-3" />
-                <span className="text-sm font-medium text-zinc-200 max-w-full truncate px-2">
-                  {image ? image.name : 'Upload Image'}
-                </span>
-                <span className="text-xs text-zinc-500 mt-1">PNG, JPG up to 10MB</span>
-              </div>
-
-              <button
-                onClick={triggerInference} disabled={!image || loading}
-                className="w-full mt-6 bg-zinc-100 hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-900 text-sm font-semibold py-3 px-4 rounded-xl transition-all duration-200 flex items-center justify-center gap-2"
-              >
-                {loading ? (
-                  <><Activity className="w-4 h-4 animate-spin" /> Processing...</>
-                ) : (
-                  <><Zap className="w-4 h-4" /> Run Segmentation</>
-                )}
-              </button>
-            </div>
-
-            {/* Metrics Card (Clean Data view) */}
-            <div className="bento-card p-6">
-              <h2 className="text-sm font-semibold text-zinc-100 mb-4 flex items-center gap-2">
-                <Activity className="w-4 h-4 text-zinc-400" /> Pipeline Telemetry
-              </h2>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-zinc-900/50 rounded-lg p-3 border border-zinc-800/50">
-                  <p className="text-xs text-zinc-500 mb-1">Latency</p>
-                  <p className="text-lg font-semibold text-zinc-100">{stats ? stats.latency : '--'}</p>
-                </div>
-                <div className="bg-zinc-900/50 rounded-lg p-3 border border-zinc-800/50">
-                  <p className="text-xs text-zinc-500 mb-1">Compute FPS</p>
-                  <p className="text-lg font-semibold text-zinc-100">{stats ? stats.fps : '--'}</p>
-                </div>
-                <div className="bg-zinc-900/50 rounded-lg p-3 border border-zinc-800/50 col-span-2 flex justify-between items-center">
-                  <div>
-                    <p className="text-xs text-zinc-500 mb-1">Engine</p>
-                    <p className="text-sm font-medium text-zinc-100">DINOv2 + U-Net</p>
-                  </div>
-                  <div className="h-2 w-2 rounded-full bg-indigo-500 shadow-[0_0_8px_#6366f1]"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* RIGHT SIDE: Main Viewer (Spans 8 cols) */}
-          <div className="lg:col-span-8 bento-card p-6 flex flex-col min-h-[500px]">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-                <Box className="w-4 h-4 text-zinc-400" /> Output Overlay
-              </h2>
-              
-              {/* Sleek Minimal Slider */}
-              {maskUrl && (
-                <div className="flex items-center gap-3 bg-zinc-900/50 border border-zinc-800 px-3 py-1.5 rounded-lg">
-                  <Sliders className="w-3.5 h-3.5 text-zinc-500" />
-                  <input 
-                    type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(e.target.value)}
-                    className="w-24 accent-indigo-500 h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer"
-                  />
-                  <span className="text-xs font-medium text-zinc-400 w-8 text-right">{opacity}%</span>
-                </div>
-              )}
-            </div>
-
-            {/* Image Port */}
-            <div className="flex-grow bg-[#050505] rounded-xl border border-zinc-800/80 relative overflow-hidden flex items-center justify-center p-2">
-              {previewUrl ? (
-                <div className="relative w-full h-full flex items-center justify-center">
-                  <img src={previewUrl} alt="Base" className="max-h-full max-w-full object-contain rounded" />
-                  
-                  {maskUrl && (
-                    <img 
-                      src={maskUrl} alt="Mask" 
-                      style={{ opacity: opacity / 100 }}
-                      className="absolute inset-0 mx-auto my-auto max-h-full max-w-full object-contain rounded pointer-events-none transition-opacity duration-150 mix-blend-screen"
-                    />
-                  )}
-                  
-                  {loading && (
-                    <div className="absolute inset-0 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center gap-4">
-                      <div className="w-8 h-8 border-[3px] border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin" />
-                      <span className="text-xs font-medium text-zinc-300 tracking-wide">Inferencing...</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-center text-zinc-600 flex flex-col items-center gap-2">
-                  <ImageIcon className="w-8 h-8 opacity-20 mb-2" />
-                  <p className="text-sm font-medium">Workspace empty</p>
-                  <p className="text-xs">Upload an image to start segmentation</p>
-                </div>
-              )}
-            </div>
-
-            {/* Minimalist Legend */}
-            <div className="mt-5 pt-4 border-t border-zinc-800/60 flex flex-wrap gap-4 text-xs font-medium text-zinc-400 justify-center">
-              <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[rgb(139,69,19)]" /> Ground</div>
-              <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[rgb(255,0,0)]" /> Obstacle</div>
-              <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[rgb(34,139,34)]" /> Vegetation</div>
-              <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[rgb(128,128,128)]" /> Rocks</div>
-              <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[rgb(135,206,235)]" /> Sky</div>
-            </div>
-          </div>
-
         </div>
-      </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="max-w-7xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 relative">
+        
+        {/* LEFT COLUMN */}
+        <div className="lg:col-span-4 flex flex-col gap-6">
+          
+          {/* Source Data Box */}
+          <div className="rounded-2xl border border-[#27272a] bg-[#121214] p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-semibold text-zinc-300 tracking-wide flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-indigo-400" /> Source Data
+              </h2>
+              <div className="flex bg-[#1c1c1f] p-0.5 rounded-lg border border-[#27272a]">
+                <button 
+                  onClick={() => setActiveTab("image")}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${activeTab === "image" ? "bg-indigo-600 text-white shadow-sm" : "text-zinc-400 hover:text-zinc-200"}`}
+                >
+                  Image
+                </button>
+                <button 
+                  onClick={() => setActiveTab("video")}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${activeTab === "video" ? "bg-indigo-600 text-white shadow-sm" : "text-zinc-400 hover:text-zinc-200"}`}
+                >
+                  Video
+                </button>
+              </div>
+            </div>
+
+            <div 
+              onClick={() => fileInputRef.current?.click()}
+              className="border-2 border-dashed rounded-xl p-8 flex flex-col items-center justify-center gap-3 cursor-pointer transition-all duration-200 border-[#27272a] hover:border-zinc-700 bg-[#161619]/40 hover:bg-[#161619]"
+            >
+              <input 
+                type="file" 
+                ref={fileInputRef} 
+                onChange={handleFileChange} 
+                accept={activeTab === "image" ? "image/*" : "video/*"} 
+                className="hidden" 
+              />
+              
+              {((activeTab === "image" && !imagePreview) || (activeTab === "video" && !videoPreview)) ? (
+                <>
+                  <div className="w-11 h-11 rounded-xl bg-[#1c1c1f] flex items-center justify-center border border-[#27272a]">
+                    <Upload className="w-5 h-5 text-zinc-400" />
+                  </div>
+                  <div className="text-center">
+                    <p className="text-xs font-medium text-zinc-300">Click or drag asset file</p>
+                    <p className="text-[10px] text-zinc-500 mt-0.5">{activeTab === "image" ? "Images up to 10MB" : "Videos up to 50MB"}</p>
+                  </div>
+                </>
+              ) : (
+                <div className="w-full text-center">
+                  <CheckCircle className="w-6 h-6 text-emerald-400 mx-auto mb-1" />
+                  <p className="text-xs font-semibold text-zinc-300 truncate max-w-[200px] mx-auto">
+                    {activeTab === "image" ? imageFile?.name : videoFile?.name}
+                  </p>
+                  <p className="text-[10px] text-zinc-500 mt-0.5">Asset saved securely in memory</p>
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={runPipeline}
+              disabled={isProcessing || (activeTab === "image" ? !imageFile : !videoFile)}
+              className={`w-full mt-4 h-11 rounded-xl font-medium text-xs tracking-wide flex items-center justify-center gap-2 transition-all ${isProcessing ? 'bg-indigo-600/50 text-indigo-200 cursor-wait' : 'bg-white text-black hover:bg-zinc-200 active:scale-[0.98]'}`}
+            >
+              {isProcessing ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  Processing Pipeline...
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" />
+                  Run Segmentation
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* 🎚️ LIVE OPACITY SLIDER PANEL */}
+          <div className="rounded-2xl border border-[#27272a] bg-[#121214] p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-semibold text-zinc-300 tracking-wide block">AI Mask Overlap Transparency</span>
+              <span className="text-xs font-bold text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded border border-indigo-500/20">{maskOpacity}%</span>
+            </div>
+            <input 
+              type="range" 
+              min="0" 
+              max="100" 
+              value={maskOpacity} 
+              onChange={(e) => setMaskOpacity(Number(e.target.value))}
+              className="w-full h-1.5 bg-[#161619] rounded-lg appearance-none cursor-pointer accent-indigo-500 border border-[#27272a]"
+            />
+            <div className="flex justify-between text-[10px] text-zinc-500 font-medium mt-2">
+              <span>Original View</span>
+              <span>Solid AI Mask</span>
+            </div>
+          </div>
+
+          {/* Telemetry Panel */}
+          <div className="rounded-2xl border border-[#27272a] bg-[#121214] p-5 shadow-sm">
+            <h2 className="text-sm font-semibold text-zinc-300 tracking-wide mb-4 flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-violet-400" /> Pipeline Telemetry
+            </h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-[#161619] border border-[#27272a] rounded-xl p-3.5">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500 block">Latency</span>
+                <span className="text-base font-bold text-zinc-200 block mt-1 tracking-tight">
+                  {activeTab === "image" ? imageLatency : videoLatency}
+                </span>
+              </div>
+              <div className="bg-[#161619] border border-[#27272a] rounded-xl p-3.5">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500 block">Compute FPS</span>
+                <span className="text-base font-bold text-zinc-200 block mt-1 tracking-tight">
+                  {activeTab === "image" ? imageFps : videoFps}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN */}
+        <div className="lg:col-span-8 flex flex-col h-full">
+          <div className="rounded-2xl border border-[#27272a] bg-[#121214] p-5 flex flex-col flex-grow min-h-[500px] shadow-sm">
+            <h2 className="text-sm font-semibold text-zinc-300 tracking-wide mb-4 flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-emerald-400" /> Output Overlay Workspace
+            </h2>
+            
+            <div className="relative flex-grow bg-[#161619] border border-[#27272a] rounded-xl overflow-hidden flex items-center justify-center min-h-[400px]">
+              
+              {/* --- IMAGE VIEWPORT --- */}
+              <div className={`relative w-full h-full flex items-center justify-center p-2 ${activeTab === "image" ? "" : "hidden"}`}>
+                {!imagePreview && <p className="text-xs text-zinc-600">Awaiting image target setup...</p>}
+                
+                {/* Original Layer (Bottom) */}
+                {imagePreview && (
+                  <img src={imagePreview} className="absolute max-w-full max-h-[440px] object-contain opacity-50" />
+                )}
+                {/* AI Mask Layer (Top - Controlled by Slider) */}
+                {imageOutput && (
+                  <img src={imageOutput} style={{ opacity: maskOpacity / 100 }} className="absolute max-w-full max-h-[440px] object-contain transition-opacity duration-200" />
+                )}
+              </div>
+
+              {/* --- VIDEO VIEWPORT --- */}
+              <div className={`relative w-full h-full flex items-center justify-center p-2 ${activeTab === "video" ? "" : "hidden"}`}>
+                {!videoPreview && <p className="text-xs text-zinc-600">Awaiting video target setup...</p>}
+                
+                {/* Original Video Layer (Bottom) */}
+                {videoPreview && !videoOutput && (
+                  <video src={videoPreview} controls className="absolute max-w-full max-h-[440px] object-contain opacity-50" />
+                )}
+                
+                {/* ⚡ Segmented Video Layer (Static Route Source Added Here) ⚡ */}
+                {videoOutput && (
+                  <video 
+                    key={videoOutput}
+                    controls 
+                    autoPlay 
+                    loop 
+                    muted 
+                    playsInline
+                    style={{ opacity: maskOpacity / 100 }}
+                    className="absolute max-w-full max-h-[440px] object-contain border border-indigo-500/20 rounded-lg shadow-2xl transition-opacity duration-200"
+                  >
+                    <source src={`http://localhost:8000/static/${videoOutput}`} type="video/mp4" />
+                  </video>
+                )}
+              </div>
+
+              {isProcessing && (
+                <div className="absolute inset-0 bg-black/70 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 z-20">
+                  <div className="h-6 w-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+                  <span className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">Executing pipeline calculations...</span>
+                </div>
+              )}
+            </div>
+
+            {/* --- 🎨 COLOR LEGEND --- */}
+            <div className="mt-4 pt-4 border-t border-[#1c1c1f]">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 text-center mb-2.5">Neural Network Label Mapping Matrix</p>
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#87CEEB]" /> Sky</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#8B4513]" /> Ground/Dirt</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#228B22]" /> Vegetation</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#FF0000]" /> Severe Obstacles</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#808080]" /> Fixed Boulders</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#FFFF00]" /> Rocks / Rough Gravel</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#FFA500]" /> Debris / Loose Sand</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#FF1493]" /> Safe Main Driving Path</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#000000] border border-zinc-700" /> Unclassified / Shadows</div>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span className="w-2.5 h-2.5 rounded bg-[#FFFFFF] border border-zinc-700" /> Reserved Boundary</div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </main>
     </div>
   );
 }

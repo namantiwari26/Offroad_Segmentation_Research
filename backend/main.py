@@ -18,7 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import psutil
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -52,6 +52,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Runtime-Backend", "X-Execution-Provider", "X-Inference-Ms"],
 )
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -182,6 +183,19 @@ async def load_models():
         print(f"✅ Loaded pytorch ({active_provider}) [{w}x{h}]")
 
 
+@app.get("/")
+async def root():
+    return {
+        "service": "TerrainVision Master API",
+        "version": "4.1",
+        "runtime_backend": active_runtime,
+        "provider": active_provider,
+        "docs": "/docs",
+        "health": "/health",
+        "runtime_info": "/runtime-info",
+    }
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "runtime_backend": active_runtime, "provider": active_provider}
@@ -220,7 +234,10 @@ async def predict_image(file: UploadFile = File(...)):
     global last_logits, last_image_hash
 
     image_bytes = await file.read()
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    try:
+        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
     original_size = img.size
 
     current_hash = hashlib.sha256(image_bytes).hexdigest()
@@ -279,7 +296,7 @@ async def predict_video(file: UploadFile = File(...)):
     fps = int(cap.get(cv2.CAP_PROP_FPS)) if cap.get(cv2.CAP_PROP_FPS) else 30
 
     process_w, process_h = 896, 504
-    fourcc = cv2.VideoWriter_fourcc(*"DIVX")
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     out = cv2.VideoWriter(str(output_path), fourcc, fps, (process_w, process_h))
 
     frame_skip = 3

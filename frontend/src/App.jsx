@@ -1,11 +1,16 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { Upload, Play, Cpu, Sliders, CheckCircle, RefreshCw } from "lucide-react";
 import "./App.css";
+
+const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 function App() {
   const [activeTab, setActiveTab] = useState("image"); // 'image' or 'video'
   const [isProcessing, setIsProcessing] = useState(false);
   const [maskOpacity, setMaskOpacity] = useState(100); // Overlay Opacity Slider
+  const [apiStatus, setApiStatus] = useState("checking"); // 'checking' | 'connected' | 'offline'
+  const [runtimeInfo, setRuntimeInfo] = useState(null);
+  const [errorMsg, setErrorMsg] = useState(null);
   
   // ⚡ SEPARATE STATES FOR IMAGE AND VIDEO
   const [imageFile, setImageFile] = useState(null);
@@ -22,9 +27,43 @@ function App() {
 
   const fileInputRef = useRef(null);
 
+  const checkApiStatus = useCallback(async () => {
+    setApiStatus("checking");
+    try {
+      const res = await fetch(`${API_BASE}/runtime-info`);
+      if (!res.ok) throw new Error("Runtime info unavailable");
+      const data = await res.json();
+      setRuntimeInfo(data);
+      setApiStatus("connected");
+    } catch {
+      setApiStatus("offline");
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_BASE}/runtime-info`)
+      .then((res) => {
+        if (!res.ok) throw new Error("Runtime info unavailable");
+        return res.json();
+      })
+      .then((data) => {
+        if (!active) return;
+        setRuntimeInfo(data);
+        setApiStatus("connected");
+      })
+      .catch(() => {
+        if (active) setApiStatus("offline");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleFileChange = (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    setErrorMsg(null);
 
     if (activeTab === "image") {
       setImageFile(file);
@@ -42,6 +81,7 @@ function App() {
     if (!currentFile) return;
 
     setIsProcessing(true);
+    setErrorMsg(null);
     const startTime = performance.now();
     const formData = new FormData();
     formData.append("file", currentFile);
@@ -49,33 +89,37 @@ function App() {
     const endpoint = activeTab === "image" ? "/predict-image" : "/predict-video";
 
     try {
-      const response = await fetch(`http://localhost:8000${endpoint}`, {
+      const response = await fetch(`${API_BASE}${endpoint}`, {
         method: "POST",
         body: formData,
       });
 
-      if (!response.ok) throw new Error("Pipeline Execution Failed");
+      if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(detail || "Pipeline Execution Failed");
+      }
 
       const endTime = performance.now();
-      const totalTimeMs = (endTime - startTime).toFixed(0);
+      const totalTimeMs = Math.max(1, Math.round(endTime - startTime));
 
       if (activeTab === "image") {
-        // Image dynamic parsing stays blob native for seamless UI overlap layers
+        const serverInferMs = response.headers.get("X-Inference-Ms");
         const blob = await response.blob();
         const resultUrl = URL.createObjectURL(blob);
         setImageOutput(resultUrl);
-        setImageLatency(`${totalTimeMs}ms`);
-        setImageFps((1000 / totalTimeMs).toFixed(1));
+        setImageLatency(serverInferMs ? `${serverInferMs}ms (E2E ${totalTimeMs}ms)` : `${totalTimeMs}ms`);
+        setImageFps((1000 / totalTimeMs).toFixed(2));
+        setApiStatus("connected");
       } else {
-        // ⚡ NEW: Video loads direct JSON response representing static directory structure filename
         const data = await response.json();
-        setVideoOutput(data.filename); // Saves the filename string (e.g. 'segmented_abc123.mp4')
+        setVideoOutput(data.filename);
         setVideoLatency(`${totalTimeMs}ms`);
         setVideoFps("30.0 (Rendered)");
+        setApiStatus("connected");
       }
     } catch (error) {
       console.error(error);
-      alert("Error processing pipeline framework node.");
+      setErrorMsg(`Pipeline error: ${error.message || "Unable to reach backend API"}`);
     } finally {
       setIsProcessing(false);
     }
@@ -94,13 +138,36 @@ function App() {
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight bg-gradient-to-r from-white via-zinc-200 to-zinc-400 bg-clip-text text-transparent">TerrainVision</h1>
-              <p className="text-[11px] text-zinc-500 font-medium">U-Net Semantic Pipeline v4.0 (Static Engine)</p>
+              <p className="text-[11px] text-zinc-500 font-medium">Adaptive Edge Semantic Pipeline v4.1</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 px-3 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            API Connected
-          </div>
+          <button
+            type="button"
+            onClick={checkApiStatus}
+            title={`API Base: ${API_BASE} (click to refresh)`}
+            className={`flex items-center gap-2 px-3 h-8 rounded-full border text-xs font-semibold transition-colors ${
+              apiStatus === "connected"
+                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                : apiStatus === "checking"
+                ? "bg-amber-500/10 border-amber-500/20 text-amber-300"
+                : "bg-rose-500/10 border-rose-500/20 text-rose-400"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                apiStatus === "connected"
+                  ? "bg-emerald-400 animate-pulse"
+                  : apiStatus === "checking"
+                  ? "bg-amber-400 animate-pulse"
+                  : "bg-rose-400"
+              }`}
+            />
+            {apiStatus === "connected"
+              ? `API Connected · ${runtimeInfo?.runtime_backend || "auto"} (${runtimeInfo?.provider || "CPU"})`
+              : apiStatus === "checking"
+              ? "Connecting API..."
+              : "API Offline (Retry)"}
+          </button>
         </div>
       </header>
 
@@ -182,6 +249,11 @@ function App() {
                 </>
               )}
             </button>
+            {errorMsg && (
+              <p className="mt-2.5 text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2 break-words">
+                {errorMsg}
+              </p>
+            )}
           </div>
 
           {/* 🎚️ LIVE OPACITY SLIDER PANEL */}
@@ -270,7 +342,7 @@ function App() {
                     style={{ opacity: maskOpacity / 100 }}
                     className="absolute max-w-full max-h-[440px] object-contain border border-indigo-500/20 rounded-lg shadow-2xl transition-opacity duration-200"
                   >
-                    <source src={`http://localhost:8000/static/${videoOutput}`} type="video/mp4" />
+                    <source src={`${API_BASE}/static/${videoOutput}`} type="video/mp4" />
                   </video>
                 )}
               </div>

@@ -6,18 +6,15 @@
 uploads/
 outputs/
 
-# --- Model Weights (GitHub 100 MB limit) ---
+# --- Model Weights (GitHub 100 MB limit; keep 25.97 MB INT8 ONNX tracked for free cloud deploy) ---
 *.pth
 *.pt
 *.onnx
 *.onnx.data
 /runs/
-weights/
-backend/weights/
-
-# Note: If you want to deploy the 25.97 MB INT8 model directly from GitHub,
-# uncomment the line below so only the INT8 file is tracked:
-# !backend/weights/offroad_pipeline_int8.onnx
+/weights/
+backend/weights/*
+!backend/weights/offroad_pipeline_int8.onnx
 
 # --- Python ---
 __pycache__/

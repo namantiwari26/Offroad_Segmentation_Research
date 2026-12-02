@@ -37,7 +37,7 @@ COPY backend/main.py ./main.py
 COPY backend/model.py ./model.py
 COPY backend/weights ./weights
 
-RUN mkdir -p /app/backend/outputs
+RUN mkdir -p /app/backend/outputs && chmod 777 /app/backend/outputs
 
 ENV PORT=8000
 EXPOSE 8000 7860

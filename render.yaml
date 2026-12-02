@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: terrainvision-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: RUNTIME_BACKEND
+        value: onnx_int8

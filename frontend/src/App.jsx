@@ -2,9 +2,24 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { Upload, Play, Cpu, Sliders, CheckCircle, RefreshCw } from "lucide-react";
 import "./App.css";
 
-const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+const DEFAULT_API_BASE = (() => {
+  if (typeof window !== "undefined") {
+    const paramApi = new URLSearchParams(window.location.search).get("api");
+    if (paramApi) {
+      const cleaned = paramApi.replace(/\/+$/, "");
+      window.localStorage.setItem("terrainvision_api_url", cleaned);
+      return cleaned;
+    }
+    const saved = window.localStorage.getItem("terrainvision_api_url");
+    if (saved) return saved.replace(/\/+$/, "");
+  }
+  return (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+})();
 
 function App() {
+  const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
+  const [apiInput, setApiInput] = useState(DEFAULT_API_BASE);
+  const [showApiConfig, setShowApiConfig] = useState(false);
   const [activeTab, setActiveTab] = useState("image"); // 'image' or 'video'
   const [isProcessing, setIsProcessing] = useState(false);
   const [maskOpacity, setMaskOpacity] = useState(100); // Overlay Opacity Slider
@@ -27,10 +42,10 @@ function App() {
 
   const fileInputRef = useRef(null);
 
-  const checkApiStatus = useCallback(async () => {
+  const checkApiStatus = useCallback(async (targetBase = apiBase) => {
     setApiStatus("checking");
     try {
-      const res = await fetch(`${API_BASE}/runtime-info`);
+      const res = await fetch(`${targetBase}/runtime-info`);
       if (!res.ok) throw new Error("Runtime info unavailable");
       const data = await res.json();
       setRuntimeInfo(data);
@@ -38,11 +53,21 @@ function App() {
     } catch {
       setApiStatus("offline");
     }
-  }, []);
+  }, [apiBase]);
+
+  const applyApiBase = (e) => {
+    e.preventDefault();
+    const cleaned = (apiInput || "http://localhost:8000").trim().replace(/\/+$/, "");
+    window.localStorage.setItem("terrainvision_api_url", cleaned);
+    setApiBase(cleaned);
+    setApiInput(cleaned);
+    setShowApiConfig(false);
+    checkApiStatus(cleaned);
+  };
 
   useEffect(() => {
     let active = true;
-    fetch(`${API_BASE}/runtime-info`)
+    fetch(`${apiBase}/runtime-info`)
       .then((res) => {
         if (!res.ok) throw new Error("Runtime info unavailable");
         return res.json();
@@ -58,7 +83,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [apiBase]);
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
@@ -89,7 +114,7 @@ function App() {
     const endpoint = activeTab === "image" ? "/predict-image" : "/predict-video";
 
     try {
-      const response = await fetch(`${API_BASE}${endpoint}`, {
+      const response = await fetch(`${apiBase}${endpoint}`, {
         method: "POST",
         body: formData,
       });
@@ -141,34 +166,60 @@ function App() {
               <p className="text-[11px] text-zinc-500 font-medium">Adaptive Edge Semantic Pipeline v4.1</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={checkApiStatus}
-            title={`API Base: ${API_BASE} (click to refresh)`}
-            className={`flex items-center gap-2 px-3 h-8 rounded-full border text-xs font-semibold transition-colors ${
-              apiStatus === "connected"
-                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
-                : apiStatus === "checking"
-                ? "bg-amber-500/10 border-amber-500/20 text-amber-300"
-                : "bg-rose-500/10 border-rose-500/20 text-rose-400"
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => checkApiStatus()}
+              title={`API Base: ${apiBase} (click to refresh)`}
+              className={`flex items-center gap-2 px-3 h-8 rounded-full border text-xs font-semibold transition-colors ${
                 apiStatus === "connected"
-                  ? "bg-emerald-400 animate-pulse"
+                  ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
                   : apiStatus === "checking"
-                  ? "bg-amber-400 animate-pulse"
-                  : "bg-rose-400"
+                  ? "bg-amber-500/10 border-amber-500/20 text-amber-300"
+                  : "bg-rose-500/10 border-rose-500/20 text-rose-400"
               }`}
-            />
-            {apiStatus === "connected"
-              ? `API Connected · ${runtimeInfo?.runtime_backend || "auto"} (${runtimeInfo?.provider || "CPU"})`
-              : apiStatus === "checking"
-              ? "Connecting API..."
-              : "API Offline (Retry)"}
-          </button>
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  apiStatus === "connected"
+                    ? "bg-emerald-400 animate-pulse"
+                    : apiStatus === "checking"
+                    ? "bg-amber-400 animate-pulse"
+                    : "bg-rose-400"
+                }`}
+              />
+              {apiStatus === "connected"
+                ? `API Connected · ${runtimeInfo?.runtime_backend || "auto"} (${runtimeInfo?.provider || "CPU"})`
+                : apiStatus === "checking"
+                ? "Connecting API..."
+                : "API Offline (Retry)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowApiConfig((v) => !v)}
+              className="px-2.5 h-8 rounded-full border border-[#27272a] bg-[#121214] hover:border-zinc-600 text-[11px] font-medium text-zinc-300 transition-colors"
+            >
+              Endpoint
+            </button>
+          </div>
         </div>
+        {showApiConfig && (
+          <form onSubmit={applyApiBase} className="max-w-7xl mx-auto px-6 pb-3 flex items-center gap-2">
+            <input
+              type="url"
+              value={apiInput}
+              onChange={(e) => setApiInput(e.target.value)}
+              placeholder="https://terrainvision-api.onrender.com"
+              className="flex-1 h-8 px-3 rounded-lg bg-[#161619] border border-[#27272a] text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
+            />
+            <button
+              type="submit"
+              className="px-3 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors"
+            >
+              Connect
+            </button>
+          </form>
+        )}
       </header>
 
       {/* Main Container */}
@@ -342,7 +393,7 @@ function App() {
                     style={{ opacity: maskOpacity / 100 }}
                     className="absolute max-w-full max-h-[440px] object-contain border border-indigo-500/20 rounded-lg shadow-2xl transition-opacity duration-200"
                   >
-                    <source src={`${API_BASE}/static/${videoOutput}`} type="video/mp4" />
+                    <source src={`${apiBase}/static/${videoOutput}`} type="video/mp4" />
                   </video>
                 )}
               </div>

@@ -33,6 +33,12 @@ RUN if [ "$RUNTIME_VARIANT" = "edge" ]; then \
       pip install --no-cache-dir opencv-python-headless; \
     fi
 
+# Optional browser-playable H.264 transcoding (disabled by default to keep edge image minimal)
+ARG INSTALL_FFMPEG=false
+RUN if [ "$INSTALL_FFMPEG" = "true" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 COPY backend/main.py ./main.py
 COPY backend/model.py ./model.py
 COPY backend/weights ./weights

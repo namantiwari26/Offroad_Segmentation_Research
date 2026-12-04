@@ -5,10 +5,14 @@ Supports adaptive runtime selection across PyTorch FP32, ONNX FP32, and ONNX INT
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
+import logging
 import os
 import platform
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -43,6 +47,12 @@ except ImportError:  # pragma: no cover - lightweight ONNX-only edge container o
     UNetDecoder = None
 OUTPUTS_DIR = BACKEND_DIR / "outputs"
 WEIGHTS_DIR = BACKEND_DIR / "weights"
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("terrainvision")
 
 app = FastAPI(title="TerrainVision Master API", version="4.1")
 
@@ -282,90 +292,244 @@ async def predict_image(file: UploadFile = File(...)):
     )
 
 
+def _open_video_writer(
+    output_stem: Path, fps: float, frame_size: tuple[int, int]
+) -> tuple[cv2.VideoWriter, Path, str]:
+    """Try supported codecs with explicit isOpened() verification and fallback."""
+    candidates = [("mp4v", ".mp4"), ("XVID", ".mp4"), ("avc1", ".mp4"), ("MJPG", ".avi")]
+    for fourcc_str, ext in candidates:
+        candidate_path = output_stem.with_suffix(ext)
+        writer = cv2.VideoWriter(
+            str(candidate_path),
+            cv2.VideoWriter_fourcc(*fourcc_str),
+            fps,
+            frame_size,
+        )
+        if writer.isOpened():
+            return writer, candidate_path, fourcc_str
+        writer.release()
+        candidate_path.unlink(missing_ok=True)
+    raise HTTPException(
+        status_code=500,
+        detail="Unable to initialize OpenCV VideoWriter with any supported codec (mp4v/XVID/avc1/MJPG).",
+    )
+
+
+def _transcode_to_h264_if_available(src_path: Path, output_stem: Path) -> tuple[Path, str | None]:
+    """Transcode mp4v/XVID output to browser-playable H.264 MP4 when ffmpeg is installed."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return src_path, None
+    h264_path = output_stem.with_name(f"{output_stem.name}_h264.mp4")
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(src_path),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(h264_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if proc.returncode == 0 and h264_path.exists() and h264_path.stat().st_size > 0:
+            src_path.unlink(missing_ok=True)
+            final_mp4 = output_stem.with_suffix(".mp4")
+            h264_path.replace(final_mp4)
+            return final_mp4, "h264"
+        logger.warning("ffmpeg transcode failed (code=%s): %s", proc.returncode, proc.stderr.strip()[:300])
+    except Exception as exc:
+        logger.warning("ffmpeg transcode skipped due to error: %s", exc)
+    h264_path.unlink(missing_ok=True)
+    return src_path, None
+
+
 @app.post("/predict-video")
 async def predict_video(file: UploadFile = File(...)):
-    temp_input = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
-    temp_input.write(await file.read())
-    temp_input.close()
+    upload_suffix = Path(file.filename or "input.mp4").suffix.lower()
+    if upload_suffix not in {".mp4", ".mov", ".avi", ".mkv", ".webm"}:
+        upload_suffix = ".mp4"
+
+    temp_input = tempfile.NamedTemporaryFile(delete=False, suffix=upload_suffix)
+    temp_input_path = Path(temp_input.name)
+    cap = None
+    out = None
+    output_path: Path | None = None
 
     unique_id = str(uuid.uuid4())[:8]
-    video_name = f"segmented_{unique_id}.mp4"
-    output_path = OUTPUTS_DIR / video_name
-
-    cap = cv2.VideoCapture(temp_input.name)
-    fps = int(cap.get(cv2.CAP_PROP_FPS)) if cap.get(cv2.CAP_PROP_FPS) else 30
-
-    process_w, process_h = 896, 504
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    out = cv2.VideoWriter(str(output_path), fourcc, fps, (process_w, process_h))
-
-    frame_skip = 3
-    frame_idx = 0
-    cached_color_mask = None
-    cached_pred_mask = None
-
-    while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            break
-
-        frame_resized = cv2.resize(frame, (process_w, process_h))
-
-        if frame_idx % frame_skip == 0 or cached_color_mask is None:
-            rgb_img = cv2.cvtColor(frame_resized, cv2.COLOR_BGR2RGB)
-            pil_img = Image.fromarray(rgb_img)
-            logits = _infer_logits(pil_img)
-            cached_pred_mask = _logits_to_mask(logits, process_w, process_h)
-            cached_color_mask = cv2.cvtColor(COLOR_MAP[cached_pred_mask], cv2.COLOR_RGB2BGR)
-
-        blended_frame = cv2.addWeighted(frame_resized, 0.6, cached_color_mask, 0.4, 0)
-        roi_top = int(process_h * 0.5)
-
-        hazards = np.isin(cached_pred_mask[roi_top:, :], [2, 3, 4, 5])
-        drivable_area = (~hazards).astype(np.uint8)
-
-        M = cv2.moments(drivable_area)
-        center_x = process_w // 2
-        bottom_y = process_h - 20
-
-        if M["m00"] > 0:
-            target_x = int(M["m10"] / M["m00"])
-            target_y = int(M["m01"] / M["m00"]) + roi_top
-            cv2.arrowedLine(
-                blended_frame, (center_x, bottom_y), (target_x, target_y), (0, 255, 0), 4, tipLength=0.2
-            )
-            offset = target_x - center_x
-            if offset < -30:
-                text, color = "<- STEER LEFT", (0, 255, 255)
-            elif offset > 30:
-                text, color = "STEER RIGHT ->", (0, 255, 255)
-            else:
-                text, color = "SYSTEM: STRAIGHT", (0, 255, 0)
-
-            cv2.putText(
-                blended_frame, text, (center_x - 100, bottom_y - 25), cv2.FONT_HERSHEY_DUPLEX, 0.6, color, 2
-            )
-            cv2.circle(blended_frame, (target_x, target_y), 6, (255, 0, 0), -1)
-        else:
-            cv2.putText(
-                blended_frame,
-                "CRITICAL: NO DRIVABLE PATH",
-                (center_x - 150, bottom_y - 25),
-                cv2.FONT_HERSHEY_DUPLEX,
-                0.6,
-                (0, 0, 255),
-                2,
-            )
-
-        out.write(blended_frame)
-        frame_idx += 1
-
-    cap.release()
-    out.release()
+    output_stem = OUTPUTS_DIR / f"segmented_{unique_id}"
+    max_video_frames = int(os.getenv("MAX_VIDEO_FRAMES", "3600"))
+    proc = psutil.Process(os.getpid())
 
     try:
-        os.unlink(temp_input.name)
-    except OSError:
-        pass
+        total_bytes = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            temp_input.write(chunk)
+            total_bytes += len(chunk)
+        temp_input.close()
 
-    return {"filename": video_name, "runtime_backend": active_runtime}
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
+
+        cap = cv2.VideoCapture(str(temp_input_path))
+        if not cap.isOpened():
+            raise HTTPException(status_code=400, detail="Unable to decode uploaded video file.")
+
+        raw_fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = float(raw_fps) if raw_fps and np.isfinite(raw_fps) and 1.0 <= raw_fps <= 120.0 else 30.0
+
+        process_w, process_h = 896, 504
+        out, output_path, used_codec = _open_video_writer(output_stem, fps, (process_w, process_h))
+
+        frame_skip = 3
+        frame_idx = 0
+        inference_calls = 0
+        cached_color_mask = None
+        cached_pred_mask = None
+        peak_rss_mb = proc.memory_info().rss / (1024 * 1024)
+        t_start = time.perf_counter()
+
+        while cap.isOpened():
+            ret, frame = cap.read()
+            if not ret:
+                break
+
+            if frame_idx >= max_video_frames:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Video exceeds MAX_VIDEO_FRAMES={max_video_frames}; split or trim the clip.",
+                )
+
+            frame_resized = cv2.resize(frame, (process_w, process_h))
+
+            if frame_idx % frame_skip == 0 or cached_color_mask is None:
+                rgb_img = cv2.cvtColor(frame_resized, cv2.COLOR_BGR2RGB)
+                pil_img = Image.fromarray(rgb_img)
+                logits = _infer_logits(pil_img)
+                cached_pred_mask = _logits_to_mask(logits, process_w, process_h)
+                cached_color_mask = cv2.cvtColor(COLOR_MAP[cached_pred_mask], cv2.COLOR_RGB2BGR)
+                inference_calls += 1
+                del logits, pil_img, rgb_img
+                if inference_calls % 30 == 0:
+                    gc.collect()
+                peak_rss_mb = max(peak_rss_mb, proc.memory_info().rss / (1024 * 1024))
+
+            blended_frame = cv2.addWeighted(frame_resized, 0.6, cached_color_mask, 0.4, 0)
+            roi_top = int(process_h * 0.5)
+
+            hazards = np.isin(cached_pred_mask[roi_top:, :], [2, 3, 4, 5])
+            drivable_area = (~hazards).astype(np.uint8)
+
+            M = cv2.moments(drivable_area)
+            center_x = process_w // 2
+            bottom_y = process_h - 20
+
+            if M["m00"] > 0:
+                target_x = int(M["m10"] / M["m00"])
+                target_y = int(M["m01"] / M["m00"]) + roi_top
+                cv2.arrowedLine(
+                    blended_frame, (center_x, bottom_y), (target_x, target_y), (0, 255, 0), 4, tipLength=0.2
+                )
+                offset = target_x - center_x
+                if offset < -30:
+                    text, color = "<- STEER LEFT", (0, 255, 255)
+                elif offset > 30:
+                    text, color = "STEER RIGHT ->", (0, 255, 255)
+                else:
+                    text, color = "SYSTEM: STRAIGHT", (0, 255, 0)
+
+                cv2.putText(
+                    blended_frame, text, (center_x - 100, bottom_y - 25), cv2.FONT_HERSHEY_DUPLEX, 0.6, color, 2
+                )
+                cv2.circle(blended_frame, (target_x, target_y), 6, (255, 0, 0), -1)
+            else:
+                cv2.putText(
+                    blended_frame,
+                    "CRITICAL: NO DRIVABLE PATH",
+                    (center_x - 150, bottom_y - 25),
+                    cv2.FONT_HERSHEY_DUPLEX,
+                    0.6,
+                    (0, 0, 255),
+                    2,
+                )
+
+            out.write(blended_frame)
+            frame_idx += 1
+
+        if frame_idx == 0:
+            raise HTTPException(status_code=400, detail="Uploaded video contains zero decodable frames.")
+
+        cap.release()
+        cap = None
+        out.release()
+        out = None
+
+        if used_codec != "avc1":
+            output_path, transcoded_codec = _transcode_to_h264_if_available(output_path, output_stem)
+            if transcoded_codec:
+                used_codec = transcoded_codec
+
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+        peak_rss_mb = max(peak_rss_mb, proc.memory_info().rss / (1024 * 1024))
+        logger.info(
+            "Video segmented: file=%s backend=%s codec=%s frames=%d inferences=%d elapsed_ms=%.1f peak_rss_mb=%.1f",
+            output_path.name,
+            active_runtime,
+            used_codec,
+            frame_idx,
+            inference_calls,
+            elapsed_ms,
+            peak_rss_mb,
+        )
+        return {
+            "filename": output_path.name,
+            "runtime_backend": active_runtime,
+            "provider": active_provider,
+            "codec": used_codec,
+            "frames_processed": frame_idx,
+            "inference_calls": inference_calls,
+            "fps": round(fps, 2),
+            "elapsed_ms": round(elapsed_ms, 2),
+            "peak_rss_mb": round(peak_rss_mb, 2),
+        }
+    except HTTPException:
+        if out is not None:
+            out.release()
+            out = None
+        if output_path is not None:
+            output_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        logger.exception("Unhandled error in /predict-video")
+        if out is not None:
+            out.release()
+            out = None
+        if output_path is not None:
+            output_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Video segmentation failed: {exc}") from exc
+    finally:
+        try:
+            temp_input.close()
+        except Exception:
+            pass
+        if cap is not None:
+            cap.release()
+        if out is not None:
+            out.release()
+        try:
+            temp_input_path.unlink(missing_ok=True)
+        except OSError:
+            pass
